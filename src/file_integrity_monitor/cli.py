@@ -162,6 +162,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FIMError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return EXIT_ERROR
+    except OSError as exc:
+        print(f"Error: Filesystem operation failed: {exc}", file=sys.stderr)
+        return EXIT_ERROR
     except KeyboardInterrupt:
         print("Error: Operation cancelled by user.", file=sys.stderr)
         return EXIT_ERROR

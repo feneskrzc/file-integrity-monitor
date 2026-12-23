@@ -165,6 +165,15 @@ Total files    : 2
 Exclusions     : *.log, tmp/*
 ```
 
+## Exclusion Pattern Behavior (`--exclude`)
+
+Exclusion patterns use POSIX-style globs (such as `*.log`, `tmp/*`, `**/cache/*`, and nested patterns like `src/**/generated/*.py`) and are normalized and deduplicated while preserving order:
+
+- **`init --exclude ...`**: Excluded paths are skipped during the initial scan and stored in the baseline's `exclude_patterns` array.
+- **`check --exclude ...`**: Baseline `exclude_patterns` and check-time `--exclude` patterns are merged into a single effective set and applied consistently to **both** the live directory scan and the baseline record set. If a check-time `--exclude` pattern matches a file already recorded in the baseline, that file is ignored on both sides so it does not trigger false `deleted` or `modified` drift. The baseline file on disk is not modified by `check`.
+- **`update --exclude ...`**: Existing baseline `exclude_patterns` and new `--exclude` patterns are merged and persisted in the updated baseline. Newly excluded files are removed from the baseline's tracked `files` map, `created_at` is preserved, and `updated_at` is refreshed.
+- **Unreadable / Locked Files**: If a non-excluded directory or file cannot be listed, stat'd, or read (`PermissionError` / `OSError`), `fim` reports an actionable error message to `stderr` and exits cleanly with code `2` (no raw traceback). Files matching active exclusion patterns are skipped before opening.
+
 ## Exit Codes
 
 | Exit Code | Meaning |
@@ -197,13 +206,15 @@ Baselines are stored as deterministic UTF-8 JSON files keyed by normalized relat
 }
 ```
 
-## Testing
+## Testing & Validation
 
-All tests run 100% locally against temporary directories and synthetic files:
+All automated tests run 100% locally against temporary directories and synthetic files:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+**Validation Note:** Streaming SHA-256 digest calculation has been validated locally against synthetic multi-chunk binary and UTF-8 text fixtures (spanning multiple 64 KiB read chunks) and cross-checked against standard OS SHA-256 checksum utilities (`sha256sum` / `Get-FileHash -Algorithm SHA256`), alongside unit and CLI coverage for combined drift detection, symlink loop protection, Unicode filenames, nested glob exclusions, and unreadable/locked file error handling.
 
 ## Project Structure
 
@@ -231,6 +242,7 @@ file-integrity-monitor/
 │   ├── test_cli.py
 │   └── test_scanner.py
 ├── .gitignore
+├── CHANGELOG.md
 ├── LICENSE
 ├── pyproject.toml
 ├── README.md

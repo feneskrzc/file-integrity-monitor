@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _SRC_DIR = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC_DIR not in sys.path:
@@ -299,6 +300,144 @@ class TestCLI(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, EXIT_OK)
         self.assertIn("fim ", proc.stdout)
+
+    def test_cli_unreadable_file_and_scandir_errors_exit_two_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "monitored"
+            root.mkdir()
+            (root / "locked.conf").write_text("secret=1\n", encoding="utf-8")
+            baseline = Path(tmpdir) / "baseline.json"
+
+            original_open = Path.open
+
+            def deny_locked_file(path_obj: Path, *args: object, **kwargs: object) -> object:
+                if path_obj.name == "locked.conf":
+                    raise PermissionError(13, "Permission denied", str(path_obj))
+                return original_open(path_obj, *args, **kwargs)
+
+            # init with locked file -> exit 2, clean stderr, no traceback
+            with mock.patch.object(Path, "open", autospec=True, side_effect=deny_locked_file):
+                code, out, err = self._run_cli(["init", str(root), "--baseline", str(baseline)])
+            self.assertEqual(code, EXIT_ERROR)
+            self.assertEqual(out, "")
+            self.assertIn("Error: Unable to read file", err)
+            self.assertNotIn("Traceback", err)
+
+            # Create valid baseline normally
+            self.assertEqual(
+                self._run_cli(["init", str(root), "--baseline", str(baseline)])[0],
+                EXIT_OK,
+            )
+
+            # check with locked file -> exit 2, clean stderr
+            with mock.patch.object(Path, "open", autospec=True, side_effect=deny_locked_file):
+                code, out, err = self._run_cli(["check", str(root), "--baseline", str(baseline)])
+            self.assertEqual(code, EXIT_ERROR)
+            self.assertEqual(out, "")
+            self.assertIn("Error: Unable to read file", err)
+            self.assertNotIn("Traceback", err)
+
+            # update with locked file -> exit 2, clean stderr
+            with mock.patch.object(Path, "open", autospec=True, side_effect=deny_locked_file):
+                code, out, err = self._run_cli(["update", str(root), "--baseline", str(baseline)])
+            self.assertEqual(code, EXIT_ERROR)
+            self.assertEqual(out, "")
+            self.assertIn("Error: Unable to read file", err)
+            self.assertNotIn("Traceback", err)
+
+            # os.scandir PermissionError during init/check/update -> exit 2, clean stderr
+            for subcmd in ("init", "check", "update"):
+                with mock.patch.object(
+                    os,
+                    "scandir",
+                    side_effect=PermissionError(13, "Access denied", str(root)),
+                ):
+                    code, out, err = self._run_cli(
+                        [subcmd, str(root), "--baseline", str(baseline)]
+                    )
+                self.assertEqual(code, EXIT_ERROR)
+                self.assertEqual(out, "")
+                self.assertIn("Error: Error traversing directory", err)
+                self.assertNotIn("Traceback", err)
+
+    def test_cli_check_exclude_overrides_baseline_recorded_file_without_false_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "monitored"
+            (root / "src" / "gen").mkdir(parents=True)
+            (root / "app.conf").write_text("v1", encoding="utf-8")
+            (root / "state.db").write_text("row1", encoding="utf-8")
+            (root / "src" / "gen" / "built.py").write_text("a = 1", encoding="utf-8")
+            baseline = Path(tmpdir) / "baseline.json"
+
+            code, _, _ = self._run_cli(
+                ["init", str(root), "--baseline", str(baseline), "--exclude", "*.log"]
+            )
+            self.assertEqual(code, EXIT_OK)
+
+            # Modify baseline-tracked files and create a log file
+            (root / "state.db").write_text("row2", encoding="utf-8")
+            (root / "src" / "gen" / "built.py").unlink()
+            (root / "debug.log").write_text("ignored", encoding="utf-8")
+
+            # Excluding state.db and nested gen/*.py at check time yields clean exit 0
+            code, out, err = self._run_cli(
+                [
+                    "check",
+                    str(root),
+                    "--baseline",
+                    str(baseline),
+                    "--exclude",
+                    "state.db",
+                    "--exclude",
+                    "src/**/gen/*.py",
+                    "--format",
+                    "json",
+                ]
+            )
+            self.assertEqual(code, EXIT_OK)
+            self.assertEqual(err, "")
+            report = json.loads(out)
+            self.assertEqual(report["status"], "intact")
+            self.assertEqual(report["summary"]["unchanged"], 1)
+            self.assertEqual(report["summary"]["deleted"], 0)
+            self.assertEqual(report["summary"]["modified"], 0)
+
+    def test_cli_unicode_filenames_and_update_exclude_refresh(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "monitored"
+            (root / "klasör_ü").mkdir(parents=True)
+            uni_file = root / "klasör_ü" / "belge_日本語.txt"
+            uni_file.write_text("v1", encoding="utf-8")
+            cache_file = root / "klasör_ü" / "temp.cache"
+            cache_file.write_text("c1", encoding="utf-8")
+            baseline = Path(tmpdir) / "baseline.json"
+
+            code, _, _ = self._run_cli(
+                ["init", str(root), "--baseline", str(baseline), "--exclude", "*.tmp"]
+            )
+            self.assertEqual(code, EXIT_OK)
+            initial_data = json.loads(baseline.read_text(encoding="utf-8"))
+
+            uni_file.write_text("v2", encoding="utf-8")
+            code, out, _ = self._run_cli(
+                ["check", str(root), "--baseline", str(baseline), "--format", "json"]
+            )
+            self.assertEqual(code, EXIT_CHANGES)
+            report = json.loads(out)
+            self.assertEqual(report["modified"][0]["path"], "klasör_ü/belge_日本語.txt")
+
+            code, out, err = self._run_cli(
+                ["update", str(root), "--baseline", str(baseline), "--exclude", "*.cache"]
+            )
+            self.assertEqual(code, EXIT_OK)
+            self.assertEqual(err, "")
+            self.assertIn("Exclusions     : *.tmp, *.cache", out)
+
+            updated_data = json.loads(baseline.read_text(encoding="utf-8"))
+            self.assertEqual(updated_data["created_at"], initial_data["created_at"])
+            self.assertIn("updated_at", updated_data)
+            self.assertEqual(updated_data["exclude_patterns"], ["*.tmp", "*.cache"])
+            self.assertEqual(list(updated_data["files"].keys()), ["klasör_ü/belge_日本語.txt"])
 
 
 if __name__ == "__main__":

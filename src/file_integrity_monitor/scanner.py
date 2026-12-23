@@ -71,6 +71,28 @@ def normalize_patterns(patterns: Iterable[str] | None) -> list[str]:
     return normalized
 
 
+def _expand_glob_candidates(pattern: str) -> list[str]:
+    """Expand leading '**/' and internal '/**/' for zero-segment glob matching."""
+    candidates: list[str] = [pattern]
+    seen: set[str] = {pattern}
+    idx = 0
+    while idx < len(candidates) and len(candidates) < 64:
+        current = candidates[idx]
+        idx += 1
+        variants: list[str] = []
+        if current.startswith("**/"):
+            variants.append(current[3:])
+        pos = current.find("/**/")
+        while pos != -1:
+            variants.append(current[:pos] + "/" + current[pos + 4 :])
+            pos = current.find("/**/", pos + 1)
+        for variant in variants:
+            if variant and variant not in seen and len(candidates) < 64:
+                seen.add(variant)
+                candidates.append(variant)
+    return candidates
+
+
 def is_excluded(rel_posix: str, patterns: Sequence[str]) -> bool:
     """Return True if a normalized relative POSIX path matches any exclude pattern."""
     if not patterns:
@@ -82,11 +104,7 @@ def is_excluded(rel_posix: str, patterns: Sequence[str]) -> bool:
         if not trimmed:
             continue
 
-        candidates = [trimmed]
-        if trimmed.startswith("**/"):
-            candidates.append(trimmed[3:])
-
-        for candidate in candidates:
+        for candidate in _expand_glob_candidates(trimmed):
             if fnmatch.fnmatchcase(rel_posix, candidate):
                 return True
 
@@ -115,9 +133,15 @@ def hash_file(path: Path, chunk_size: int = CHUNK_SIZE) -> str:
 def resolve_monitored_root(directory: str | Path) -> Path:
     """Validate and resolve the target directory to monitor."""
     root = Path(directory)
-    if not root.exists():
+    try:
+        exists = root.exists()
+        is_dir = root.is_dir() if exists else False
+    except OSError as exc:
+        raise FIMError(f"Unable to access directory '{directory}': {exc}") from exc
+
+    if not exists:
         raise FIMError(f"Directory does not exist: '{directory}'")
-    if not root.is_dir():
+    if not is_dir:
         raise FIMError(f"Path is not a directory: '{directory}'")
     try:
         return root.resolve()
@@ -156,53 +180,68 @@ def scan_directory(
     records: dict[str, FileRecord] = {}
 
     def _on_walk_error(exc: OSError) -> None:
-        raise FIMError(f"Error traversing directory '{exc.filename or root_resolved}': {exc}") from exc
+        raise FIMError(
+            f"Error traversing directory '{exc.filename or root_resolved}': {exc}"
+        ) from exc
 
-    for dirpath, dirnames, filenames in os.walk(
-        root_resolved,
-        topdown=True,
-        followlinks=False,
-        onerror=_on_walk_error,
-    ):
-        current_dir = Path(dirpath)
-        dirnames.sort()
-        filenames.sort()
+    try:
+        for dirpath, dirnames, filenames in os.walk(
+            root_resolved,
+            topdown=True,
+            followlinks=False,
+            onerror=_on_walk_error,
+        ):
+            current_dir = Path(dirpath)
+            dirnames.sort()
+            filenames.sort()
 
-        kept_dirs: list[str] = []
-        for dirname in dirnames:
-            candidate_dir = current_dir / dirname
-            if candidate_dir.is_symlink():
-                continue
-            rel_dir_posix = candidate_dir.relative_to(root_resolved).as_posix()
-            if is_excluded(rel_dir_posix, norm_patterns):
-                continue
-            kept_dirs.append(dirname)
-        dirnames[:] = kept_dirs
+            kept_dirs: list[str] = []
+            for dirname in dirnames:
+                candidate_dir = current_dir / dirname
+                rel_dir_posix = candidate_dir.relative_to(root_resolved).as_posix()
+                if is_excluded(rel_dir_posix, norm_patterns):
+                    continue
+                try:
+                    if candidate_dir.is_symlink():
+                        continue
+                except OSError as exc:
+                    raise FIMError(f"Unable to access directory '{candidate_dir}': {exc}") from exc
+                kept_dirs.append(dirname)
+            dirnames[:] = kept_dirs
 
-        for filename in filenames:
-            file_path = current_dir / filename
-            if file_path.is_symlink():
-                continue
-            if excluded_baseline is not None and file_path.resolve() == excluded_baseline:
-                continue
-            if not file_path.is_file():
-                continue
+            for filename in filenames:
+                file_path = current_dir / filename
+                rel_posix = file_path.relative_to(root_resolved).as_posix()
+                if is_excluded(rel_posix, norm_patterns):
+                    continue
 
-            rel_posix = file_path.relative_to(root_resolved).as_posix()
-            if is_excluded(rel_posix, norm_patterns):
-                continue
+                try:
+                    if file_path.is_symlink():
+                        continue
+                    if excluded_baseline is not None and file_path.resolve() == excluded_baseline:
+                        continue
+                    if not file_path.is_file():
+                        continue
+                except OSError as exc:
+                    raise FIMError(f"Unable to access file '{file_path}': {exc}") from exc
 
-            try:
-                stat_result = file_path.stat()
-            except OSError as exc:
-                raise FIMError(f"Unable to stat file '{file_path}': {exc}") from exc
+                try:
+                    stat_result = file_path.stat()
+                except OSError as exc:
+                    raise FIMError(f"Unable to stat file '{file_path}': {exc}") from exc
 
-            file_hash = hash_file(file_path)
-            records[rel_posix] = FileRecord(
-                sha256=file_hash,
-                size=stat_result.st_size,
-                mtime_ns=stat_result.st_mtime_ns,
-            )
+                file_hash = hash_file(file_path)
+                records[rel_posix] = FileRecord(
+                    sha256=file_hash,
+                    size=stat_result.st_size,
+                    mtime_ns=stat_result.st_mtime_ns,
+                )
+    except FIMError:
+        raise
+    except OSError as exc:
+        raise FIMError(
+            f"Error traversing directory '{exc.filename or root_resolved}': {exc}"
+        ) from exc
 
     sorted_records = dict(sorted(records.items()))
     return root_resolved, sorted_records

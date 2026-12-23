@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "file-integrity-monitor"
-version = "1.0.0"
+version = "1.1.0"
 description = "Standalone SHA-256 file integrity monitoring CLI with baseline management and drift reporting."
 readme = "README.md"
 license = { file = "LICENSE" }

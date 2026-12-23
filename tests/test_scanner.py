@@ -135,6 +135,109 @@ class TestScanner(unittest.TestCase):
             with self.assertRaises(FIMError):
                 scan_directory(regular_file)
 
+    def test_is_excluded_nested_glob_patterns(self) -> None:
+        patterns = normalize_patterns(
+            [
+                "src/**/generated/*.py",
+                "**/build/cache/*",
+                "assets/tmp/",
+            ]
+        )
+        # Zero and multiple intermediate segments for internal /**/
+        self.assertTrue(is_excluded("src/generated/schema.py", patterns))
+        self.assertTrue(is_excluded("src/pkg/generated/schema.py", patterns))
+        self.assertTrue(is_excluded("src/a/b/c/generated/model.py", patterns))
+        self.assertFalse(is_excluded("other/generated/schema.py", patterns))
+        self.assertFalse(is_excluded("src/pkg/generated/readme.md", patterns))
+
+        # Leading **/ with nested path
+        self.assertTrue(is_excluded("build/cache/index.dat", patterns))
+        self.assertTrue(is_excluded("services/api/build/cache/index.dat", patterns))
+        self.assertFalse(is_excluded("services/api/build/index.dat", patterns))
+
+        # Trailing slash directory exclusion
+        self.assertTrue(is_excluded("assets/tmp", patterns))
+        self.assertTrue(is_excluded("assets/tmp/preview.png", patterns))
+        self.assertTrue(is_excluded("assets/tmp/deep/preview.png", patterns))
+        self.assertFalse(is_excluded("other/assets/tmp/preview.png", patterns))
+
+    def test_scan_directory_handles_unicode_filenames(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            nested = root / "güvenlik_raporu" / "データ"
+            nested.mkdir(parents=True)
+            file_tr = root / "yapılandırma_öçşğü.conf"
+            file_jp = nested / "監査ログ_éàü.txt"
+            file_tr.write_bytes("şifre_politikası=strict\n".encode("utf-8"))
+            file_jp.write_bytes("日本語データ".encode("utf-8"))
+
+            _, records = scan_directory(root)
+            self.assertEqual(
+                list(records.keys()),
+                ["güvenlik_raporu/データ/監査ログ_éàü.txt", "yapılandırma_öçşğü.conf"],
+            )
+            self.assertEqual(
+                records["yapılandırma_öçşğü.conf"].sha256,
+                hashlib.sha256("şifre_politikası=strict\n".encode("utf-8")).hexdigest(),
+            )
+
+    def test_hash_file_and_scan_wrap_permission_and_os_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            locked = root / "locked.dat"
+            locked.write_text("secret", encoding="utf-8")
+
+            # Locked file during Path.open raises FIMError
+            with mock.patch.object(
+                Path,
+                "open",
+                side_effect=PermissionError(13, "Permission denied", str(locked)),
+            ):
+                with self.assertRaises(FIMError) as ctx:
+                    hash_file(locked)
+                self.assertIn("Unable to read file", str(ctx.exception))
+
+            # Unreadable directory during os.scandir raises FIMError
+            with mock.patch.object(
+                os,
+                "scandir",
+                side_effect=PermissionError(13, "Access is denied", str(root)),
+            ):
+                with self.assertRaises(FIMError) as ctx:
+                    scan_directory(root)
+                self.assertIn("Error traversing directory", str(ctx.exception))
+
+            # OSError during file stat raises FIMError
+            original_stat = Path.stat
+
+            def failing_stat(path_obj: Path, *args: object, **kwargs: object) -> os.stat_result:
+                if path_obj.name == "locked.dat":
+                    raise OSError(5, "I/O error", str(path_obj))
+                return original_stat(path_obj, *args, **kwargs)
+
+            with mock.patch.object(Path, "stat", autospec=True, side_effect=failing_stat):
+                with self.assertRaises(FIMError) as ctx:
+                    scan_directory(root)
+                self.assertIn("locked.dat", str(ctx.exception))
+
+    def test_scan_directory_skips_excluded_locked_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "ok.txt").write_text("readable", encoding="utf-8")
+            (root / "locked.log").write_text("ignored", encoding="utf-8")
+
+            original_open = Path.open
+
+            def guarded_open(path_obj: Path, *args: object, **kwargs: object) -> object:
+                if path_obj.name == "locked.log":
+                    raise PermissionError(13, "File is locked by another process")
+                return original_open(path_obj, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", autospec=True, side_effect=guarded_open):
+                _, records = scan_directory(root, exclude_patterns=["*.log"])
+
+            self.assertEqual(list(records.keys()), ["ok.txt"])
+
 
 if __name__ == "__main__":
     unittest.main()

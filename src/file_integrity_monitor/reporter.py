@@ -100,11 +100,13 @@ def format_check_report(result: CheckResult, output_format: str) -> str:
 def write_report_file(content: str, output_path: str | Path) -> Path:
     """Write formatted report content to ``output_path`` using UTF-8 encoding."""
     target = Path(output_path)
-    if target.exists() and target.is_dir():
-        raise FIMError(f"Output path points to a directory, not a file: '{output_path}'")
     try:
+        if target.exists() and target.is_dir():
+            raise FIMError(f"Output path points to a directory, not a file: '{output_path}'")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content + "\n", encoding="utf-8", newline="\n")
         return target.resolve()
+    except FIMError:
+        raise
     except OSError as exc:
         raise FIMError(f"Unable to write report file '{output_path}': {exc}") from exc

@@ -185,13 +185,22 @@ class CheckResult:
         }
 
 
+def _resolve_baseline_path(path: str | Path) -> str:
+    """Resolve a baseline path string, wrapping filesystem errors in FIMError."""
+    try:
+        return str(Path(path).resolve())
+    except OSError as exc:
+        raise FIMError(f"Unable to resolve baseline file '{path}': {exc}") from exc
+
+
 def save_baseline(baseline: Baseline, path: str | Path) -> Path:
     """Atomically write ``baseline`` as formatted UTF-8 JSON to ``path``."""
     target = Path(path)
-    if target.exists() and target.is_dir():
-        raise FIMError(f"Baseline path points to a directory, not a file: '{path}'")
 
     try:
+        if target.exists() and target.is_dir():
+            raise FIMError(f"Baseline path points to a directory, not a file: '{path}'")
+
         target.parent.mkdir(parents=True, exist_ok=True)
         resolved_target = target.resolve()
         serialized = json.dumps(baseline.to_dict(), indent=2, ensure_ascii=False) + "\n"
@@ -207,7 +216,10 @@ def save_baseline(baseline: Baseline, path: str | Path) -> Path:
                 handle.write(serialized)
             os.replace(tmp_path, resolved_target)
         except Exception:
-            tmp_path.unlink(missing_ok=True)
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             raise
     except FIMError:
         raise
@@ -220,15 +232,23 @@ def save_baseline(baseline: Baseline, path: str | Path) -> Path:
 def load_baseline(path: str | Path) -> Baseline:
     """Load and validate a baseline JSON file from disk."""
     target = Path(path)
-    if not target.exists():
+    try:
+        exists = target.exists()
+        is_file = target.is_file() if exists else False
+    except OSError as exc:
+        raise FIMError(f"Unable to access baseline file '{path}': {exc}") from exc
+
+    if not exists:
         raise FIMError(f"Baseline file does not exist: '{path}'")
-    if not target.is_file():
+    if not is_file:
         raise FIMError(f"Baseline path is not a regular file: '{path}'")
 
     try:
         raw_text = target.read_text(encoding="utf-8")
     except OSError as exc:
         raise FIMError(f"Unable to read baseline file '{path}': {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise FIMError(f"Baseline file '{path}' is not valid UTF-8: {exc}") from exc
 
     try:
         parsed = json.loads(raw_text)
@@ -315,7 +335,12 @@ def check_directory(
     baseline_path: str | Path,
     exclude_patterns: Sequence[str] | None = None,
 ) -> CheckResult:
-    """Compare ``directory`` against an existing baseline JSON file."""
+    """Compare ``directory`` against an existing baseline JSON file.
+
+    Baseline exclusions and check-time ``--exclude`` patterns are merged and applied
+    consistently to both the current scan and the baseline record set so excluded
+    files do not trigger false drift.
+    """
     baseline = load_baseline(baseline_path)
     cli_patterns = normalize_patterns(exclude_patterns)
     effective_patterns = normalize_patterns([*baseline.exclude_patterns, *cli_patterns])
@@ -326,11 +351,11 @@ def check_directory(
         baseline_path=baseline_path,
     )
 
-    if cli_patterns:
+    if effective_patterns:
         expected_files = {
             rel_path: record
             for rel_path, record in baseline.files.items()
-            if not is_excluded(rel_path, cli_patterns)
+            if not is_excluded(rel_path, effective_patterns)
         }
     else:
         expected_files = baseline.files
@@ -339,7 +364,7 @@ def check_directory(
         expected_files,
         current_files,
         root_path=str(root_resolved),
-        baseline_path=str(Path(baseline_path).resolve()),
+        baseline_path=_resolve_baseline_path(baseline_path),
         algorithm=baseline.algorithm,
     )
 
@@ -359,7 +384,7 @@ def update_baseline(
         baseline_path=baseline_path,
     )
 
-    resolved_baseline_str = str(Path(baseline_path).resolve())
+    resolved_baseline_str = _resolve_baseline_path(baseline_path)
     diff_result = compare_records(
         existing.files,
         current_files,
