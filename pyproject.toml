@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "file-integrity-monitor"
+version = "1.0.0"
+description = "Standalone SHA-256 file integrity monitoring CLI with baseline management and drift reporting."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [
+    { name = "Fehmi Enes Kirazci" },
+]
+keywords = [
+    "cybersecurity",
+    "file-integrity-monitoring",
+    "fim",
+    "sha256",
+    "blue-team",
+    "cli",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: System :: Monitoring",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/feneskrzc/file-integrity-monitor"
+Repository = "https://github.com/feneskrzc/file-integrity-monitor"
+Issues = "https://github.com/feneskrzc/file-integrity-monitor/issues"
+
+[project.scripts]
+fim = "file_integrity_monitor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

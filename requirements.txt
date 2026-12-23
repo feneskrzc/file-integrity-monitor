@@ -1,0 +1,2 @@
+# No third-party runtime dependencies are required.
+# file-integrity-monitor uses the Python 3.11+ standard library exclusively.

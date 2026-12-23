@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0",
+  "created_at": "2026-01-15T12:00:00Z",
+  "root_path": "/srv/example-project",
+  "algorithm": "sha256",
+  "exclude_patterns": [
+    "*.log",
+    "tmp/*"
+  ],
+  "files": {
+    "app.conf": {
+      "sha256": "839eeb955bd88c56ea656ffadac465c84f7e3bc4793a68411c5014aab81c3222",
+      "size": 126,
+      "mtime_ns": 1768478400000000000
+    },
+    "index.html": {
+      "sha256": "4673f9dd2ba2ff368140c2f9bf52c66699f6e8f8e77213daf5cef482fe0c05d7",
+      "size": 226,
+      "mtime_ns": 1768478400000000000
+    }
+  }
+}
