@@ -1,5 +1,10 @@
 # File Integrity Monitor (`fim`)
 
+[![CI](https://img.shields.io/github/actions/workflow/status/feneskrzc/file-integrity-monitor/ci.yml?branch=main&label=CI)](https://github.com/feneskrzc/file-integrity-monitor/actions/workflows/ci.yml)
+[![Python Version](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Ffeneskrzc%2Ffile-integrity-monitor%2Fmain%2Fpyproject.toml)](https://github.com/feneskrzc/file-integrity-monitor/blob/main/pyproject.toml)
+[![License](https://img.shields.io/github/license/feneskrzc/file-integrity-monitor)](https://github.com/feneskrzc/file-integrity-monitor/blob/main/LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/feneskrzc/file-integrity-monitor)](https://github.com/feneskrzc/file-integrity-monitor/releases/latest)
+
 A lightweight, standalone **SHA-256 File Integrity Monitoring (FIM)** CLI tool built exclusively with the Python 3.11+ standard library. Designed for defensive security workflows, blue-team host verification, CI/CD integrity checks, and configuration drift detection.
 
 > **Authorized & Ethical Use Notice**  
